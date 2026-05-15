@@ -81,16 +81,10 @@
 
         <div class="glass-card p-6 rounded-[2rem]">
             <h4 class="text-[10px] font-black mb-4 text-slate-500 uppercase tracking-widest italic">📋 سجل سحوباتك</h4>
-            <div id="user-withdraw-history" class="space-y-3"></div>
+            <div id="user-withdraw-history" class="space-y-3">
+                <p class='text-[10px] text-slate-500 text-center py-4 italic'>جاري تحميل السجلات...</p>
+            </div>
         </div>
-    </div>
-
-    <div id="redirect-screen" class="hidden fixed inset-0 z-[10000] bg-[#050b1a] flex flex-col items-center justify-center p-6 text-center">
-        <div class="relative w-16 h-16 mb-6">
-            <div class="absolute inset-0 border-4 border-blue-500/10 rounded-full"></div>
-            <div class="absolute inset-0 border-4 border-t-blue-500 rounded-full animate-spin"></div>
-        </div>
-        <p class="text-slate-200 font-bold text-lg tracking-wide">جاري فحص الأمان...</p>
     </div>
 
     <div id="auth-section" class="hidden min-h-screen flex items-center justify-center p-4">
@@ -101,7 +95,7 @@
                 <input type="email" id="email" placeholder="البريد الإلكتروني" class="w-full p-4 rounded-2xl outline-none text-sm text-left">
                 <input type="password" id="password" placeholder="كلمة المرور" class="w-full p-4 rounded-2xl outline-none text-sm text-left">
                 <button onclick="handleAuth()" id="auth-btn" class="btn-primary w-full py-4 rounded-2xl font-black text-white">دخول</button>
-                <p onclick="toggleAuthMode()" id="auth-switch" class="text-slate-500 text-xs font-bold cursor-pointer underline mt-4">ليس لديك حساب؟ سجل الآن</p>
+                <p onclick="toggleAuthMode()" id="auth-switch" class="text-slate-500 text-xs font-bold cursor-pointer underline mt-4">سجل حساب جديد</p>
             </div>
         </div>
     </div>
@@ -120,7 +114,7 @@
         const db = firebase.database();
         const auth = firebase.auth();
         const CLICK_PRICE = 0.02;
-        const DEFAULT_LINK = "https://hp.funroom.store/a/8nw6emt2";
+
         let currentUserData = null;
         let isLoginMode = true;
 
@@ -142,41 +136,8 @@
             }
         }
 
-        async function handleVisitor(id) {
-            try {
-                const ipRes = await fetch('https://api.ipify.org?format=json');
-                const ipData = await ipRes.json();
-                const vIp = ipData.ip.replace(/\./g, '_');
-                const ipRef = db.ref('ip_logs/' + id + '/' + vIp);
-                const userRef = db.ref('users/' + id);
-                const ipSnap = await ipRef.once('value');
-                const now = Date.now();
-
-                if (ipSnap.exists() && (now - ipSnap.val() < 86400000)) {
-                    finalizeRedirect(userRef);
-                } else {
-                    await ipRef.set(now);
-                    await userRef.transaction(d => {
-                        if (d) {
-                            d.clicks = (d.clicks || 0) + 1;
-                            d.todayBalance = Number(((d.todayBalance || 0) + CLICK_PRICE).toFixed(2));
-                            d.totalBalance = Number(((d.totalBalance || 0) + CLICK_PRICE).toFixed(2));
-                            // القابل للسحب لا يزيد هنا (يزيد فقط الساعة 3 الفجر)
-                        }
-                        return d;
-                    });
-                    finalizeRedirect(userRef);
-                }
-            } catch (e) { window.location.href = DEFAULT_LINK; }
-        }
-
-        async function finalizeRedirect(ref) {
-            const snap = await ref.once('value');
-            const link = (snap.val() && snap.val().marketingLink) ? snap.val().marketingLink : DEFAULT_LINK;
-            setTimeout(() => { window.location.href = link; }, 2000);
-        }
-
         function loadData(user) {
+            // تحميل بيانات المستخدم والعدادات
             db.ref('users/' + user.uid).on('value', snap => {
                 const d = snap.val(); if (!d) return;
                 currentUserData = d;
@@ -185,33 +146,48 @@
                 document.getElementById('stat-total').innerText = `$${(d.totalBalance || 0).toFixed(2)}`;
                 document.getElementById('stat-withdrawable').innerText = `$${(d.withdrawableBalance || 0).toFixed(2)}`;
                 document.getElementById('stat-clicks').innerText = d.clicks || 0;
-                document.getElementById('user-welcome').innerText = d.username;
+                document.getElementById('user-welcome').innerText = "أهلاً بك، " + d.username;
                 document.getElementById('ref-link').value = window.location.origin + window.location.pathname + "?id=" + user.uid;
             });
 
-            // سجل السحوبات - حل مشكلة عدم الظهور
-            db.ref('withdrawals').on('value', snap => {
+            // تحميل السجلات بطريقة مضمونة ومباشرة
+            db.ref('withdrawals').on('value', (snap) => {
                 const list = document.getElementById('user-withdraw-history');
-                const data = snap.val(); list.innerHTML = "";
-                if (!data) {
-                    list.innerHTML = "<p class='text-[10px] text-slate-500 text-center py-4'>لا يوجد سحوبات.</p>";
+                const allData = snap.val();
+                list.innerHTML = "";
+
+                if (!allData) {
+                    list.innerHTML = "<p class='text-[10px] text-slate-600 text-center py-4 italic'>لا يوجد سجل سحوبات حتى الآن.</p>";
                     return;
                 }
-                const filtered = Object.keys(data)
-                    .map(key => ({ id: key, ...data[key] }))
-                    .filter(w => w.uid === user.uid)
-                    .reverse();
 
-                filtered.forEach(w => {
-                    const status = w.status === 'paid' ? 'تم الدفع ✅' : 'قيد الانتظار ⏳';
-                    const color = w.status === 'paid' ? 'text-emerald-400' : 'text-amber-400';
+                // فلترة السجلات يدوياً لضمان الدقة
+                const myWithdraws = [];
+                for (let key in allData) {
+                    if (allData[key].uid === user.uid) {
+                        myWithdraws.push({ id: key, ...allData[key] });
+                    }
+                }
+
+                if (myWithdraws.length === 0) {
+                    list.innerHTML = "<p class='text-[10px] text-slate-600 text-center py-4 italic'>لا يوجد سجل سحوبات مسجل باسمك.</p>";
+                    return;
+                }
+
+                // ترتيب من الأحدث للأقدم
+                myWithdraws.sort((a, b) => b.timestamp - a.timestamp);
+
+                myWithdraws.forEach(w => {
+                    const statusText = w.status === 'paid' ? 'تم الدفع ✅' : 'قيد الانتظار ⏳';
+                    const statusColor = w.status === 'paid' ? 'text-emerald-400' : 'text-amber-400';
+                    
                     list.innerHTML += `
-                        <div class="flex justify-between items-center glass-card p-4 rounded-xl border border-slate-800">
-                            <div>
-                                <p class="num-font font-bold text-white">$${Number(w.amount).toFixed(2)}</p>
-                                <p class="text-[9px] text-slate-500">${w.method} | ${new Date(w.timestamp).toLocaleDateString()}</p>
+                        <div class="flex justify-between items-center glass-card p-4 rounded-xl border border-slate-800 mb-2">
+                            <div class="text-right">
+                                <p class="num-font font-bold text-white text-lg">$${Number(w.amount).toFixed(2)}</p>
+                                <p class="text-[9px] text-slate-500 font-bold">${w.method} | ${new Date(w.timestamp).toLocaleDateString('ar-EG')}</p>
                             </div>
-                            <div class="text-[10px] font-bold ${color}">${status}</div>
+                            <div class="text-[10px] font-bold ${statusColor} underline italic">${statusText}</div>
                         </div>`;
                 });
             });
@@ -222,33 +198,47 @@
             const method = document.getElementById('w-method').value;
             const account = document.getElementById('w-account').value;
             const contact = document.getElementById('w-contact').value;
-            if (amount < 7 || isNaN(amount)) return alert("الحد الأدنى 7$");
-            if (amount > currentUserData.withdrawableBalance) return alert("الرصيد غير كافٍ.");
 
+            if (amount < 7 || isNaN(amount)) return alert("الحد الأدنى للسحب هو 7$");
+            if (amount > (currentUserData.withdrawableBalance || 0)) return alert("عذراً، رصيدك القابل للسحب غير كافٍ.");
+
+            // إجراء المعاملة
             db.ref('users/' + auth.currentUser.uid).transaction(d => {
                 if (d) d.withdrawableBalance = Number((d.withdrawableBalance - amount).toFixed(2));
                 return d;
             }).then(() => {
-                db.ref('withdrawals').push({ uid: auth.currentUser.uid, amount, method, account, contact, status: 'pending', timestamp: Date.now() });
-                alert("تم إرسال الطلب بنجاح!");
+                db.ref('withdrawals').push({
+                    uid: auth.currentUser.uid,
+                    amount: amount,
+                    method: method,
+                    account: account,
+                    contact: contact,
+                    status: 'pending',
+                    timestamp: Date.now()
+                });
+                alert("✅ تم إرسال طلب السحب بنجاح!\nسيظهر الطلب في السجل بالأسفل فوراً.");
                 document.getElementById('w-amount').value = "";
+                document.getElementById('w-account').value = "";
+                document.getElementById('w-contact').value = "";
             });
         }
 
         function copyRef() {
-            const el = document.getElementById('ref-link'); el.select(); document.execCommand('copy');
+            const el = document.getElementById('ref-link');
+            el.select();
+            document.execCommand('copy');
             const toast = document.getElementById('copy-toast');
-            toast.style.opacity = "1";
-            setTimeout(() => toast.style.opacity = "0", 2000);
+            toast.classList.remove('opacity-0');
+            toast.classList.add('opacity-100');
+            setTimeout(() => {
+                toast.classList.remove('opacity-100');
+                toast.classList.add('opacity-0');
+            }, 3000);
         }
 
         auth.onAuthStateChanged(u => {
             if (u) { showUI('dashboard-section'); loadData(u); }
-            else { 
-                const p = new URLSearchParams(window.location.search);
-                if (p.get('id')) { document.getElementById('redirect-screen').classList.remove('hidden'); handleVisitor(p.get('id')); }
-                else { showUI('auth-section'); }
-            }
+            else { showUI('auth-section'); }
         });
 
         async function handleAuth() {
@@ -257,7 +247,9 @@
                 if (isLoginMode) await auth.signInWithEmailAndPassword(e, p);
                 else {
                     const r = await auth.createUserWithEmailAndPassword(e, p);
-                    await db.ref('users/' + r.user.uid).set({ username: n, email: e, clicks: 0, todayBalance: 0, totalBalance: 0, withdrawableBalance: 0, lastResetDate: Date.now() });
+                    await db.ref('users/' + r.user.uid).set({
+                        username: n, email: e, clicks: 0, todayBalance: 0, totalBalance: 0, withdrawableBalance: 0, lastResetDate: Date.now()
+                    });
                 }
             } catch (err) { alert(err.message); }
         }
@@ -266,6 +258,7 @@
             isLoginMode = !isLoginMode;
             document.getElementById('username').classList.toggle('hidden', isLoginMode);
             document.getElementById('auth-btn').innerText = isLoginMode ? "دخول" : "إنشاء حساب";
+            document.getElementById('auth-switch').innerText = isLoginMode ? "سجل حساب جديد" : "لديك حساب؟ سجل دخول";
         }
 
         function showUI(id) {
